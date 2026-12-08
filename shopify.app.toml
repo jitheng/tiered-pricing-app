@@ -12,6 +12,12 @@ url = "https://tieredpricingapp.online/proxy"
 subpath = "tiered-pricing"
 prefix = "apps"
 
+[network_access]
+# Storefront code contacts no external origins. The pricing-table block's only
+# fetch is to the app proxy (served from the shop's own domain), which Shopify
+# excludes from this declaration. Declared empty per shopify.dev network access docs.
+allowed_sources = []
+
 [build]
 automatically_update_urls_on_dev = true
 
