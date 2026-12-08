@@ -40,6 +40,8 @@ model TierRule {
   productIds    String     @default("[]") // JSON array of Shopify product GIDs
   collectionIds String     @default("[]") // JSON array of Shopify collection GIDs
   isActive      Boolean    @default(true)
+  startsAt      DateTime?  // Scheduled discount: when it becomes active (null = immediately)
+  endsAt        DateTime?  // Scheduled discount: when it expires (null = never)
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
   levels        TierLevel[]
@@ -61,6 +63,8 @@ model TierLevel {
   label             String?   // Display label e.g. "Wholesale", "VIP", "Bulk"
   sortOrder         Int       @default(0)
   shopifyDiscountId String?   // GID of the Shopify automatic discount (e.g. gid://shopify/DiscountAutomaticNode/123)
+  syncStatus        String    @default("PENDING") // "PENDING" | "SYNCED" | "FAILED" — Shopify sync state for this level
+  updatedAt         DateTime  @updatedAt // Audit: last time this level row changed
 
   @@index([ruleId])
 }

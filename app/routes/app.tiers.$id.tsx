@@ -4,6 +4,7 @@ import { json, redirect } from "@remix-run/node";
 import {
   useActionData,
   useLoaderData,
+  useNavigate,
   useNavigation,
   useSubmit,
 } from "@remix-run/react";
@@ -42,13 +43,24 @@ import {
   deleteShopifyDiscountsByIds,
   saveDiscountIdsToLevels,
 } from "../models/shopifyDiscount.server";
+import { currencySymbol } from "../currencies";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 type LoaderData = {
   rule: Awaited<ReturnType<typeof getTierRule>> | null;
   isNew: boolean;
+  currency: string;
 };
+
+// The store's currency drives the money symbols shown on the form. Discounts are
+// always applied in the shop's currency at checkout, so we read it from the shop
+// (authoritative) rather than from app settings, which can diverge.
+const SHOP_CURRENCY_QUERY = `#graphql
+  query ShopCurrency {
+    shop { currencyCode }
+  }
+`;
 
 type ActionData = {
   errors?: Record<string, string>;
@@ -61,17 +73,28 @@ type PickedCollection = { id: string; title: string };
 // ─── Loader ──────────────────────────────────────────────────────────────────
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const isNew = params.id === "new";
 
+  // Resolve the store's currency for the money symbols on the form; fall back
+  // to USD if the lookup fails.
+  let currency = "USD";
+  try {
+    const res = await admin.graphql(SHOP_CURRENCY_QUERY);
+    const body = (await res.json()) as { data?: { shop?: { currencyCode?: string } } };
+    currency = body.data?.shop?.currencyCode || currency;
+  } catch {
+    // keep default
+  }
+
   if (isNew) {
-    return json<LoaderData>({ rule: null, isNew: true });
+    return json<LoaderData>({ rule: null, isNew: true, currency });
   }
 
   const rule = await getTierRule(params.id!, session.shop);
   if (!rule) throw new Response("Not Found", { status: 404 });
 
-  return json<LoaderData>({ rule, isNew: false });
+  return json<LoaderData>({ rule, isNew: false, currency });
 };
 
 // ─── Action ──────────────────────────────────────────────────────────────────
@@ -82,33 +105,84 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
   const name = (formData.get("name") as string)?.trim();
   const type = formData.get("type") as TierType;
-  const productIds = JSON.parse((formData.get("productIds") as string) || "[]");
-  const collectionIds = JSON.parse((formData.get("collectionIds") as string) || "[]");
-  const levelsJson = formData.get("levels") as string;
-
   // ── Validation ────────────────────────────────────────────────────────────
   const errors: Record<string, string> = {};
   if (!name) errors.name = "Name is required";
   if (!["QUANTITY", "CUSTOMER_TAG", "SPEND"].includes(type)) errors.type = "Invalid type";
 
-  let levels: TierLevelInput[] = [];
-  try {
-    levels = JSON.parse(levelsJson || "[]");
-  } catch {
-    errors.levels = "Invalid levels data";
-  }
+  // Safely parse the JSON array fields. Malformed client input must surface a
+  // validation error, never throw and 500 the action.
+  const parseJsonArray = (raw: unknown, field: string, message: string): any[] => {
+    try {
+      const parsed = JSON.parse((raw as string) || "[]");
+      if (!Array.isArray(parsed)) throw new Error("expected array");
+      return parsed;
+    } catch {
+      errors[field] = message;
+      return [];
+    }
+  };
+
+  const productIds = parseJsonArray(formData.get("productIds"), "productIds", "Invalid product selection");
+  const collectionIds = parseJsonArray(formData.get("collectionIds"), "collectionIds", "Invalid collection selection");
+  const levels: TierLevelInput[] = parseJsonArray(formData.get("levels"), "levels", "Invalid levels data") as TierLevelInput[];
 
   if (levels.length < 1) errors.levels = "At least one pricing level is required";
+
+  // Scheduled-discount window (optional). The client sends ISO strings converted
+  // from the merchant's local time; empty = unset (start now / never expire).
+  const startsAtRaw = (formData.get("startsAt") as string)?.trim();
+  const endsAtRaw = (formData.get("endsAt") as string)?.trim();
+  const startsAt = startsAtRaw ? new Date(startsAtRaw) : null;
+  const endsAt = endsAtRaw ? new Date(endsAtRaw) : null;
+  if (startsAt && isNaN(startsAt.getTime())) errors.startsAt = "Invalid start date";
+  if (endsAt && isNaN(endsAt.getTime())) errors.endsAt = "Invalid end date";
+  if (startsAt && endsAt && !isNaN(startsAt.getTime()) && !isNaN(endsAt.getTime()) && endsAt <= startsAt) {
+    errors.endsAt = "End date must be after the start date";
+  }
 
   for (const [i, level] of levels.entries()) {
     if (type !== "CUSTOMER_TAG" && (isNaN(level.minValue) || level.minValue < 0)) {
       errors[`level_${i}_min`] = `Level ${i + 1}: minimum value must be ≥ 0`;
     }
+    // Max (when set) must be a number greater than min.
+    if (
+      type !== "CUSTOMER_TAG" &&
+      level.maxValue !== null &&
+      level.maxValue !== undefined &&
+      (isNaN(level.maxValue) || level.maxValue <= level.minValue)
+    ) {
+      errors[`level_${i}_max`] = `Level ${i + 1}: maximum must be greater than the minimum`;
+    }
     if (isNaN(level.discount) || level.discount <= 0) {
       errors[`level_${i}_discount`] = `Level ${i + 1}: discount must be > 0`;
     }
+    // Percentage discounts can't exceed 100%.
+    if (level.type === "PERCENTAGE" && level.discount > 100) {
+      errors[`level_${i}_discount`] = `Level ${i + 1}: percentage discount can't exceed 100%`;
+    }
     if (type === "CUSTOMER_TAG" && !level.tagValue?.trim()) {
       errors[`level_${i}_tag`] = `Level ${i + 1}: tag value is required`;
+    }
+    if (type === "CUSTOMER_TAG" && (level.tagValue?.trim().length ?? 0) > 255) {
+      errors[`level_${i}_tag`] = `Level ${i + 1}: tag is too long (max 255 characters)`;
+    }
+  }
+
+  // Quantity/Spend ranges must not overlap, otherwise multiple discounts could
+  // match the same cart value ambiguously.
+  if (
+    (type === "QUANTITY" || type === "SPEND") &&
+    levels.length > 1 &&
+    Object.keys(errors).length === 0
+  ) {
+    const sorted = [...levels].sort((a, b) => a.minValue - b.minValue);
+    for (let i = 1; i < sorted.length; i++) {
+      const prevMax = sorted[i - 1].maxValue ?? Infinity;
+      if (sorted[i].minValue <= prevMax) {
+        errors.levels = `Pricing levels overlap: a level starting at ${sorted[i].minValue} conflicts with one ending at ${prevMax === Infinity ? "unlimited" : prevMax}. Ranges must not overlap.`;
+        break;
+      }
     }
   }
 
@@ -121,12 +195,12 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   if (isNew) {
     // 1. Save rule to DB
     const rule = await createTierRule(session.shop, {
-      name, type, productIds, collectionIds, levels,
+      name, type, productIds, collectionIds, startsAt, endsAt, levels,
     });
 
     // 2. Create actual Shopify automatic discounts for each level
     const discountResults = await createShopifyDiscountsForRule(
-      admin, rule.id, name, type, productIds, collectionIds, levels,
+      admin, rule.id, name, type, productIds, collectionIds, levels, startsAt, endsAt,
     );
 
     // 3. Store the Shopify discount GIDs back on each level
@@ -138,7 +212,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       console.warn("[TieredPricing] Some discounts failed to create:", shopifyErrors);
       return json<ActionData>({
         errors: {
-          shopify: `Rule saved, but ${shopifyErrors.length} discount(s) failed to sync with Shopify: ${shopifyErrors.map((e) => e.error).join("; ")}. Check your app scopes.`,
+          shopify: `Rule saved, but ${shopifyErrors.length} discount(s) failed to sync with Shopify: ${shopifyErrors.map((e) => e.error).join("; ")}. You can retry from the dashboard ("Retry sync").`,
         },
       });
     }
@@ -156,12 +230,12 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
     // 3. Update rule in DB (levels are deleted + recreated inside updateTierRule)
     const rule = await updateTierRule(params.id!, session.shop, {
-      name, type, productIds, collectionIds, levels,
+      name, type, productIds, collectionIds, startsAt, endsAt, levels,
     });
 
     // 4. Create new Shopify discounts for the updated levels
     const discountResults = await createShopifyDiscountsForRule(
-      admin, rule.id, name, type, productIds, collectionIds, levels,
+      admin, rule.id, name, type, productIds, collectionIds, levels, startsAt, endsAt,
     );
 
     // 5. Store new discount GIDs
@@ -172,7 +246,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       console.warn("[TieredPricing] Some discounts failed to sync:", shopifyErrors);
       return json<ActionData>({
         errors: {
-          shopify: `Rule updated, but ${shopifyErrors.length} discount(s) failed to sync: ${shopifyErrors.map((e) => e.error).join("; ")}`,
+          shopify: `Rule updated, but ${shopifyErrors.length} discount(s) failed to sync: ${shopifyErrors.map((e) => e.error).join("; ")}. You can retry from the dashboard ("Retry sync").`,
         },
       });
     }
@@ -206,15 +280,27 @@ function blankLevel(type: TierType): TierLevelInput {
   };
 }
 
+// Convert a stored ISO/Date (UTC) into a `datetime-local` input value
+// ("YYYY-MM-DDTHH:mm") in the browser's local timezone, or "" when unset.
+function toDatetimeLocal(value?: string | Date | null): string {
+  if (!value) return "";
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function TierRuleForm() {
-  const { rule, isNew } = useLoaderData<LoaderData>();
+  const { rule, isNew, currency } = useLoaderData<LoaderData>();
+  const money = currencySymbol(currency);
   const actionData = useActionData<ActionData>();
   const navigation = useNavigation();
   const submit = useSubmit();
   const shopify = useAppBridge();
 
+  const navigate = useNavigate();
   const isSaving = navigation.state === "submitting";
 
   // Form state
@@ -234,8 +320,23 @@ export default function TierRuleForm() {
         }))
       : [blankLevel(type)],
   );
-  const [selectedProducts, setSelectedProducts] = useState<PickedProduct[]>([]);
-  const [selectedCollections, setSelectedCollections] = useState<PickedCollection[]>([]);
+  const [selectedProducts, setSelectedProducts] = useState<PickedProduct[]>(
+    rule?.productIds
+      ? (JSON.parse(rule.productIds) as string[]).map((id) => ({
+          id,
+          title: id,
+          images: { edges: [] },
+        }))
+      : [],
+  );
+  const [selectedCollections, setSelectedCollections] = useState<PickedCollection[]>(
+    rule?.collectionIds
+      ? (JSON.parse(rule.collectionIds) as string[]).map((id) => ({ id, title: id }))
+      : [],
+  );
+  // Scheduled-discount window, held as datetime-local strings (browser timezone).
+  const [startsAt, setStartsAt] = useState<string>(toDatetimeLocal(rule?.startsAt));
+  const [endsAt, setEndsAt] = useState<string>(toDatetimeLocal(rule?.endsAt));
 
   // App Bridge v4 uses shopify.resourcePicker() instead of <ResourcePicker />
   const openProductPicker = async () => {
@@ -286,6 +387,10 @@ export default function TierRuleForm() {
     form.set("productIds", JSON.stringify(selectedProducts.map((p) => p.id)));
     form.set("collectionIds", JSON.stringify(selectedCollections.map((c) => c.id)));
     form.set("levels", JSON.stringify(levels));
+    // Convert the local datetime-local values to ISO (UTC) using the browser's
+    // timezone; empty stays empty (unset).
+    form.set("startsAt", startsAt ? new Date(startsAt).toISOString() : "");
+    form.set("endsAt", endsAt ? new Date(endsAt).toISOString() : "");
     submit(form, { method: "POST" });
   };
 
@@ -320,14 +425,17 @@ export default function TierRuleForm() {
                   error={errors[`level_${index}_min`]}
                   autoComplete="off"
                   min={0}
+                  helpText="Smallest quantity this level applies to."
                 />
                 <TextField
                   label="Max quantity (leave empty for unlimited)"
                   type="number"
                   value={level.maxValue != null ? String(level.maxValue) : ""}
                   onChange={(v) => updateLevel(index, "maxValue", v ? parseFloat(v) : null)}
+                  error={errors[`level_${index}_max`]}
                   autoComplete="off"
                   min={0}
+                  helpText="Largest quantity this level applies to; enforced at checkout."
                 />
               </FormLayout.Group>
               <FormLayout.Group>
@@ -339,7 +447,7 @@ export default function TierRuleForm() {
                   error={errors[`level_${index}_discount`]}
                   autoComplete="off"
                   min={0}
-                  suffix={level.type === "PERCENTAGE" ? "%" : "$"}
+                  suffix={level.type === "PERCENTAGE" ? "%" : money}
                 />
                 <Select
                   label="Discount type"
@@ -398,7 +506,7 @@ export default function TierRuleForm() {
                   error={errors[`level_${index}_discount`]}
                   autoComplete="off"
                   min={0}
-                  suffix={level.type === "PERCENTAGE" ? "%" : "$"}
+                  suffix={level.type === "PERCENTAGE" ? "%" : money}
                 />
                 <Select
                   label="Discount type"
@@ -441,23 +549,26 @@ export default function TierRuleForm() {
           <FormLayout>
             <FormLayout.Group>
               <TextField
-                label="Minimum cart total ($)"
+                label={`Minimum cart total (${money})`}
                 type="number"
                 value={String(level.minValue)}
                 onChange={(v) => updateLevel(index, "minValue", parseFloat(v) || 0)}
                 error={errors[`level_${index}_min`]}
                 autoComplete="off"
                 min={0}
-                prefix="$"
+                prefix={money}
+                helpText="Smallest cart total this level applies to."
               />
               <TextField
                 label="Maximum cart total (optional)"
                 type="number"
                 value={level.maxValue != null ? String(level.maxValue) : ""}
                 onChange={(v) => updateLevel(index, "maxValue", v ? parseFloat(v) : null)}
+                error={errors[`level_${index}_max`]}
                 autoComplete="off"
                 min={0}
-                prefix="$"
+                prefix={money}
+                helpText="Largest cart total this level applies to; enforced at checkout."
               />
             </FormLayout.Group>
             <FormLayout.Group>
@@ -469,7 +580,7 @@ export default function TierRuleForm() {
                 error={errors[`level_${index}_discount`]}
                 autoComplete="off"
                 min={0}
-                suffix={level.type === "PERCENTAGE" ? "%" : "$"}
+                suffix={level.type === "PERCENTAGE" ? "%" : money}
               />
               <Select
                 label="Discount type"
@@ -493,7 +604,7 @@ export default function TierRuleForm() {
 
   return (
     <Page
-      backAction={{ content: "Pricing Rules", url: "/app" }}
+      backAction={{ content: "Pricing Rules", onAction: () => navigate("/app") }}
       title={isNew ? "Create Pricing Rule" : `Edit: ${rule?.name}`}
     >
       <TitleBar title={isNew ? "Create Pricing Rule" : "Edit Pricing Rule"} />
@@ -562,12 +673,23 @@ export default function TierRuleForm() {
                 </Text>
 
                 {type === "CUSTOMER_TAG" && (
-                  <Banner tone="warning" title="Important: Shopify limitation with tag-based discounts">
+                  <Banner tone="info" title="Tag-based discounts are gated at checkout">
                     <p>
-                      Shopify's Automatic Discounts API does not support filtering by customer tag at checkout.
-                      This means the discount will apply to <strong>all customers</strong>, regardless of their tag.
-                      Tag-based filtering requires a <strong>Shopify Functions</strong> extension, which is on the roadmap.
-                      Use this discount type only if you're aware of this current limitation.
+                      This discount is powered by our <strong>Shopify Functions</strong> extension, so it applies
+                      <strong> only to signed-in customers who carry the tag</strong> you specify — not to everyone.
+                      The customer must be logged in at checkout for Shopify to read their tags.
+                    </p>
+                  </Banner>
+                )}
+
+                {(type === "QUANTITY" || type === "SPEND") && (
+                  <Banner tone="info" title="How ranges apply at checkout">
+                    <p>
+                      Each level applies when the cart's{" "}
+                      <strong>{type === "SPEND" ? "total" : "quantity"}</strong> falls
+                      within its range. Set a minimum and an optional maximum (leave
+                      the maximum empty for “and above”). Ranges are enforced
+                      automatically at checkout.
                     </p>
                   </Banner>
                 )}
@@ -654,6 +776,39 @@ export default function TierRuleForm() {
                 )}
               </BlockStack>
             </Card>
+
+            {/* Schedule (optional) */}
+            <Card>
+              <BlockStack gap="400">
+                <Text as="h2" variant="headingMd">
+                  Schedule (optional)
+                </Text>
+                <Text as="p" tone="subdued" variant="bodyMd">
+                  Run this discount only during a time window. Leave blank to
+                  start immediately and never expire. Shopify activates and
+                  expires the discount automatically. Times use your browser's
+                  timezone.
+                </Text>
+                <FormLayout.Group>
+                  <TextField
+                    label="Start"
+                    type="datetime-local"
+                    value={startsAt}
+                    onChange={setStartsAt}
+                    error={errors.startsAt}
+                    autoComplete="off"
+                  />
+                  <TextField
+                    label="End"
+                    type="datetime-local"
+                    value={endsAt}
+                    onChange={setEndsAt}
+                    error={errors.endsAt}
+                    autoComplete="off"
+                  />
+                </FormLayout.Group>
+              </BlockStack>
+            </Card>
           </BlockStack>
         </Layout.Section>
 
@@ -676,7 +831,7 @@ export default function TierRuleForm() {
                   >
                     {isNew ? "Create rule" : "Save changes"}
                   </Button>
-                  <Button url="/app">Cancel</Button>
+                  <Button onClick={() => navigate("/app")}>Cancel</Button>
                 </ButtonGroup>
               </BlockStack>
             </Card>
@@ -695,7 +850,8 @@ export default function TierRuleForm() {
                         Shopify Automatic Discounts — no code required.
                       </Text>
                       <Text as="p" variant="bodyMd" tone="subdued">
-                        Example: Buy 1-4 = full price, Buy 5-9 = 10% off, Buy 10+ = 20% off.
+                        Example: Buy 5+ = 10% off, Buy 10+ = 20% off. Each discount
+                        applies at its quantity and above.
                       </Text>
                     </>
                   )}

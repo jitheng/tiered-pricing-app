@@ -1,8 +1,9 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
-import { useLoaderData, useNavigation, useSubmit } from "@remix-run/react";
+import { useActionData, useLoaderData, useNavigation, useSubmit } from "@remix-run/react";
 import {
   Badge,
+  Banner,
   BlockStack,
   Button,
   Card,
@@ -21,6 +22,7 @@ import {
   updateSettings,
 } from "../models/appSettings.server";
 import { getTierRuleCount } from "../models/tierRule.server";
+import { CURRENCY_OPTIONS, isSupportedCurrency } from "../currencies";
 
 // ─── Loader ──────────────────────────────────────────────────────────────────
 
@@ -46,8 +48,16 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       await updateSettings(session.shop, { isEnabled: !isEnabled });
       break;
     }
+    case "toggle_pricing_table": {
+      const showPricingTable = formData.get("showPricingTable") === "true";
+      await updateSettings(session.shop, { showPricingTable: !showPricingTable });
+      break;
+    }
     case "update_currency": {
       const currency = formData.get("currency") as string;
+      if (!isSupportedCurrency(currency)) {
+        return json({ ok: false, error: "Unsupported currency selected." }, { status: 422 });
+      }
       await updateSettings(session.shop, { currency });
       break;
     }
@@ -58,29 +68,29 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 // ─── Component ───────────────────────────────────────────────────────────────
 
-const CURRENCY_OPTIONS = [
-  { label: "USD – US Dollar", value: "USD" },
-  { label: "EUR – Euro", value: "EUR" },
-  { label: "GBP – British Pound", value: "GBP" },
-  { label: "CAD – Canadian Dollar", value: "CAD" },
-  { label: "AUD – Australian Dollar", value: "AUD" },
-  { label: "JPY – Japanese Yen", value: "JPY" },
-  { label: "INR – Indian Rupee", value: "INR" },
-];
-
 export default function Settings() {
   const { settings, ruleCount, shop } = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
   const submit = useSubmit();
   const shopify = useAppBridge();
 
   const [currency, setCurrency] = useState(settings.currency);
   const isSaving = navigation.state === "submitting";
+  const actionError =
+    actionData && "error" in actionData ? actionData.error : undefined;
 
   const handleToggleApp = () => {
     const form = new FormData();
     form.set("intent", "toggle_app");
     form.set("isEnabled", String(settings.isEnabled));
+    submit(form, { method: "POST" });
+  };
+
+  const handleTogglePricingTable = () => {
+    const form = new FormData();
+    form.set("intent", "toggle_pricing_table");
+    form.set("showPricingTable", String(settings.showPricingTable));
     submit(form, { method: "POST" });
   };
 
@@ -100,6 +110,11 @@ export default function Settings() {
       <TitleBar title="Settings" />
 
       <Layout>
+        {actionError && (
+          <Layout.Section>
+            <Banner tone="critical" title={actionError} />
+          </Layout.Section>
+        )}
         <Layout.AnnotatedSection
           title="App status"
           description="Enable or disable tiered pricing across your entire store. Disabling will stop all discounts from being applied."
@@ -126,15 +141,22 @@ export default function Settings() {
           title="Storefront pricing table"
           description="Show a pricing table on your product pages so customers can see the tiered discounts before adding items to their cart."
         >
-          <Card>
-            <BlockStack gap="300">
-              <Badge tone="attention">Coming soon</Badge>
-              <Text as="p" variant="bodyMd" tone="subdued">
-                The storefront pricing table will display tiered discount information directly on your product pages.
-                This feature requires a Theme App Extension, which is currently in development.
-              </Text>
-            </BlockStack>
-          </Card>
+          <SettingToggle
+            action={{
+              content: settings.showPricingTable ? "Hide table" : "Show table",
+              tone: settings.showPricingTable ? "critical" : undefined,
+              onAction: handleTogglePricingTable,
+              loading: isSaving,
+            }}
+            enabled={settings.showPricingTable}
+          >
+            The storefront pricing table is currently{" "}
+            <Badge tone={settings.showPricingTable ? "success" : undefined}>
+              {settings.showPricingTable ? "enabled" : "disabled"}
+            </Badge>
+            . Add the <strong>Pricing table</strong> block to your product page from
+            the theme editor (Add block → Apps) to show quantity-break pricing.
+          </SettingToggle>
         </Layout.AnnotatedSection>
 
         <Layout.AnnotatedSection

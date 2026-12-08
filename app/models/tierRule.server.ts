@@ -20,6 +20,8 @@ export interface TierRuleInput {
   productIds?: string[];
   collectionIds?: string[];
   isActive?: boolean;
+  startsAt?: Date | string | null; // scheduled start (null = immediately)
+  endsAt?: Date | string | null; // scheduled end (null = never expires)
   levels: TierLevelInput[];
 }
 
@@ -80,34 +82,37 @@ export async function updateTierRule(
 ) {
   const { levels, productIds, collectionIds, ...rest } = input;
 
-  // Delete old levels and recreate (simplest strategy for small data sets)
-  if (levels) {
-    await prisma.tierLevel.deleteMany({ where: { ruleId: id } });
-  }
+  // Atomic: delete old levels and recreate them in the same transaction as the
+  // rule update, so a failure can't leave the rule with a half-rebuilt level set.
+  return prisma.$transaction(async (tx) => {
+    if (levels) {
+      await tx.tierLevel.deleteMany({ where: { ruleId: id } });
+    }
 
-  return prisma.tierRule.update({
-    where: { id },
-    data: {
-      ...rest,
-      ...(productIds !== undefined
-        ? { productIds: JSON.stringify(productIds) }
-        : {}),
-      ...(collectionIds !== undefined
-        ? { collectionIds: JSON.stringify(collectionIds) }
-        : {}),
-      ...(levels
-        ? {
-            levels: {
-              create: levels.map((level, i) => ({
-                ...level,
-                id: undefined, // let Prisma generate new IDs
-                sortOrder: level.sortOrder ?? i,
-              })),
-            },
-          }
-        : {}),
-    },
-    include: { levels: { orderBy: { sortOrder: "asc" } } },
+    return tx.tierRule.update({
+      where: { id },
+      data: {
+        ...rest,
+        ...(productIds !== undefined
+          ? { productIds: JSON.stringify(productIds) }
+          : {}),
+        ...(collectionIds !== undefined
+          ? { collectionIds: JSON.stringify(collectionIds) }
+          : {}),
+        ...(levels
+          ? {
+              levels: {
+                create: levels.map((level, i) => ({
+                  ...level,
+                  id: undefined, // let Prisma generate new IDs
+                  sortOrder: level.sortOrder ?? i,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: { levels: { orderBy: { sortOrder: "asc" } } },
+    });
   });
 }
 
@@ -123,38 +128,4 @@ export async function deleteTierRule(id: string, shop: string) {
   const rule = await prisma.tierRule.findFirst({ where: { id, shop } });
   if (!rule) throw new Error("Tier rule not found");
   return prisma.tierRule.delete({ where: { id } });
-}
-
-// ─── HELPERS ─────────────────────────────────────────────────────────────────
-
-export function parseIds(json: string): string[] {
-  try {
-    return JSON.parse(json) as string[];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Given a quantity, customer tags, or cart total, find the matching tier level
- * for a given rule.
- */
-export function matchTierLevel(
-  rule: { type: string; levels: { minValue: number; maxValue: number | null; tagValue: string | null }[] },
-  opts: { quantity?: number; tags?: string[]; cartTotal?: number },
-) {
-  const { quantity, tags = [], cartTotal } = opts;
-
-  for (const level of rule.levels) {
-    if (rule.type === "QUANTITY" && quantity !== undefined) {
-      const withinMax = level.maxValue === null || quantity <= level.maxValue;
-      if (quantity >= level.minValue && withinMax) return level;
-    } else if (rule.type === "CUSTOMER_TAG" && level.tagValue) {
-      if (tags.includes(level.tagValue)) return level;
-    } else if (rule.type === "SPEND" && cartTotal !== undefined) {
-      const withinMax = level.maxValue === null || cartTotal <= level.maxValue;
-      if (cartTotal >= level.minValue && withinMax) return level;
-    }
-  }
-  return null;
 }

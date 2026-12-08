@@ -89,8 +89,8 @@
 | **App Bridge** | @shopify/app-bridge-react | 4.1.6 | Embedded app SDK |
 | **Database** | Neon PostgreSQL | Latest | Serverless Postgres |
 | **ORM** | Prisma | 6.2.1 | Database client |
-| **Session Storage** | MemorySessionStorage | 5.0.5 | Temporary (see notes) |
-| **GraphQL Client** | Shopify Admin API | 2025-01 | Built into Shopify SDK |
+| **Session Storage** | PrismaSessionStorage | 8.0.0 | Persistent (Postgres-backed) |
+| **GraphQL Client** | Shopify Admin API | 2026-04 | Built into Shopify SDK |
 | **Build Tool** | Vite | 6.2.2 | Bundler for Remix |
 | **Vercel Preset** | @vercel/remix | 2.16.7 | Vercel integration |
 | **Hosting** | Vercel | — | Serverless platform |
@@ -257,11 +257,11 @@ tiered-pricing/
 SHOPIFY_API_KEY=your_api_key
 SHOPIFY_API_SECRET=your_api_secret
 
-# App URL (Vercel URL for prod)
-SHOPIFY_APP_URL=https://tiered-pricing-hazel.vercel.app
+# App URL (production custom domain)
+SHOPIFY_APP_URL=https://tieredpricingapp.online
 
-# OAuth scopes (must match shopify.app.toml)
-SCOPES=read_products,write_products,read_price_rules,write_price_rules,read_discounts,write_discounts,read_customers,read_orders
+# OAuth scopes (must match shopify.app.toml [access_scopes])
+SCOPES=read_all_orders,read_customers,read_discounts,read_orders,read_products,write_discounts
 
 # Database connection string (Neon PostgreSQL)
 DATABASE_URL=postgresql://user:password@host:5432/dbname?sslmode=require
@@ -276,7 +276,7 @@ Set these in Vercel Dashboard → Settings → Environment Variables:
 | `DATABASE_URL` | Neon PostgreSQL connection string |
 | `SHOPIFY_API_KEY` | From Shopify Partners Dashboard |
 | `SHOPIFY_API_SECRET` | From Shopify Partners Dashboard |
-| `SHOPIFY_APP_URL` | `https://tiered-pricing-hazel.vercel.app` |
+| `SHOPIFY_APP_URL` | `https://tieredpricingapp.online` |
 | `SCOPES` | Shopify API scopes |
 | `NODE_ENV` | `production` |
 
@@ -285,7 +285,7 @@ Set these in Vercel Dashboard → Settings → Environment Variables:
 ## Deployment (Vercel)
 
 ### Production URL
-**https://tiered-pricing-hazel.vercel.app**
+**https://tieredpricingapp.online** (Vercel-assigned alias: https://tiered-pricing-hazel.vercel.app)
 
 ### Git Branch Strategy
 
@@ -300,7 +300,7 @@ Set these in Vercel Dashboard → Settings → Environment Variables:
 
 ```json
 {
-    "buildCommand": "rm -rf build node_modules/.vite node_modules/.prisma && npx prisma generate && npm run build",
+    "buildCommand": "rm -rf build node_modules/.vite node_modules/.prisma && npx prisma generate && npx prisma migrate deploy && npm run build",
     "devCommand": "npm run dev",
     "installCommand": "npm install --legacy-peer-deps",
     "framework": "remix",
@@ -360,14 +360,16 @@ Prisma generates code to `node_modules/.prisma/client`. However, Node.js ESM rej
 
 See [Vercel + Prisma ESM Fix](#vercel--prisma-esm-fix) section for details.
 
-### 3. Session Storage (MemorySessionStorage)
+### 3. Session Storage (PrismaSessionStorage)
 
-Currently using `MemorySessionStorage` as a temporary solution:
-- ⚠️ Sessions are lost when serverless function restarts
-- ⚠️ Not suitable for high-traffic production
-- ✅ Works for development and low-traffic
+Sessions are persisted to the Neon PostgreSQL database via
+`@shopify/shopify-app-session-storage-prisma` (see `app/shopify.server.ts`):
+- ✅ Sessions survive serverless function restarts
+- ✅ Suitable for production traffic
+- ✅ Access tokens stored in the `Session` table
 
-**Future improvement:** Implement Redis session storage (Upstash) for persistent sessions.
+> Historical note: early builds used `MemorySessionStorage`; the app has since
+> migrated to Prisma-backed persistent sessions.
 
 ### 4. Embedded App Navigation
 
@@ -464,7 +466,7 @@ The `vercel.json` build command cleans caches before building:
 
 ```json
 {
-  "buildCommand": "rm -rf build node_modules/.vite node_modules/.prisma && npx prisma generate && npm run build"
+  "buildCommand": "rm -rf build node_modules/.vite node_modules/.prisma && npx prisma generate && npx prisma migrate deploy && npm run build"
 }
 ```
 
@@ -477,13 +479,17 @@ This ensures:
 
 ## Known Limitations
 
-| Limitation | Impact | Workaround |
+> Several former limitations were resolved in Nov 2026 — CUSTOMER_TAG gating,
+> the storefront pricing table, analytics, and QUANTITY/SPEND **max** enforcement
+> all shipped (see Change Log). Current limitations:
+
+| Limitation | Impact | Notes / Workaround |
 |---|---|---|
-| **MemorySessionStorage** | Sessions lost on function restart | Implement Redis (Upstash) |
-| **CUSTOMER_TAG discounts apply to all** | "VIP only" discount shows to everyone | Add Shopify Functions extension |
-| **No storefront pricing table** | Customers can't see tier pricing | Build Theme App Extension |
-| **No analytics** | Can't track tier usage | Add analytics dashboard |
-| **No bulk operations** | One-by-one rule editing | Add bulk actions |
+| **CUSTOMER_TAG needs a signed-in customer** | Tag discount only applies when the shopper is logged in at checkout (the Function reads customer tags) | Inherent to Shopify Functions; surfaced to merchants via an info banner on the form |
+| **Min-only tier stacking is undefined** | Overlapping "≥ X" basic discounts (levels with no max) leave Shopify to pick one — not deterministic | Set a **max** on each level → the rule routes through the Function with mutually-exclusive ranges. `combinesWith` is not yet configured |
+| **Analytics is order-derived** | Totals are a lower bound (scans recent orders, page-capped); order-level fixed discounts may be under-counted | — |
+| **No bulk toggle/delete** | Rules are toggled/deleted one at a time (JSON import/export does exist) | Future: bulk actions |
+| **Shopify IP allowlist vs. Vercel egress** | Shopify's Dev Dashboard IP allowlist 403s Admin API requests from non-allowlisted IPs. Vercel serverless egress IPs aren't enumerable, and native static egress (Secure Compute) is Enterprise-only — this team is not Enterprise | **Resolved via ASN allowlist:** allowlist Vercel's AWS **ASN `AS14618`** (limited to the countries served, e.g. US) in the Dev Dashboard — no app change. A static-IP egress proxy (Fly + squid) was built but **abandoned** (couldn't reliably route the Shopify SDK's `fetch` through the Vite/Vercel bundle); history in git. Deadlines (public app): delist **Nov 20 2026**, full enforcement **Apr 1 2027** |
 
 ---
 
@@ -535,25 +541,117 @@ const navigate = useNavigate();
 2. Ensure Neon database is active
 3. Check SSL mode (`?sslmode=require`)
 
-### Test Prisma Connection
+### "MissingSessionTableError" / "Application error" on every /app load
 
-Visit `/test-prisma` endpoint to verify Prisma works:
-```
-https://tiered-pricing-hazel.vercel.app/test-prisma
-```
+**Cause:** Usually **not** a missing table. Shopify's `PrismaSessionStorage`
+reports a failed `prisma.session.count()` as `MissingSessionTableError`, but the
+real cause is typically a Prisma **connection-pool timeout** (`connection limit: 5`
+exhausted), most often when a Neon serverless compute cold-starts. Intermittent and
+self-recovering. (2026-11 prod incident.)
 
-Expected response:
-```json
-{
-  "status": "success",
-  "message": "Prisma Client working correctly",
-  "prismaClientAvailable": true
-}
-```
+**Fix:**
+1. On the pooled `DATABASE_URL`, append `?pgbouncer=true&connection_limit=1` — one
+   connection per serverless instance; let Neon's PgBouncer do the pooling.
+2. Disable/lengthen Neon compute **auto-suspend** so cold starts don't trip the 10s
+   pool timeout.
+3. Watch `/healthz` (below) for alerting.
+
+> ⚠️ Do **not** add `directUrl`/`DIRECT_URL` to `prisma/schema.prisma` as a quick
+> fix — it only hardens *migrations*, not this runtime timeout, and breaks the build
+> (`P1012: Environment variable not found: DIRECT_URL`) unless `DIRECT_URL` is set in
+> every Vercel scope.
+
+### Health check
+
+> `GET /healthz` (`app/routes/healthz.tsx`) is an unauthenticated, leak-free probe:
+> it touches the `Session` table and returns only `ok` (200) / `unhealthy` (503) —
+> no error details. Point an uptime monitor at it. (The old unauthenticated
+> `/test-prisma` route was removed for leaking stack traces.) For local inspection
+> use `prisma studio`.
 
 ---
 
 ## Change Log
+
+### 2026-11 — Egress proxy TLS hardening
+
+**Shipped:**
+- ✅ **HTTPS proxy connection** — the Fly egress proxy now terminates TLS via
+  `stunnel` (`:3128` TLS → squid `127.0.0.1:3127`), so the Vercel→proxy hop incl.
+  the `Proxy-Authorization` header is encrypted (previously plaintext). Self-signed
+  cert (SAN = ingress IP), cert/key in Fly secrets, public cert at
+  `infra/egress-proxy/proxy-cert.pem`. `app/egress-proxy.server.ts` pins it via
+  `proxyTls.ca` from `SHOPIFY_EGRESS_PROXY_CA` when the proxy URL is `https://`.
+  Shopify Admin API traffic was already HTTPS end-to-end (CONNECT tunnel); this
+  closes the one cleartext exposure. Set `SHOPIFY_EGRESS_PROXY_URL` to `https://…`
+  and add `SHOPIFY_EGRESS_PROXY_CA` in Vercel.
+
+### 2026-11 — Shopify IP allowlist / static egress
+
+**Shipped:**
+- ✅ **Static-IP egress for Admin API** (`app/egress-proxy.server.ts`, wired in
+  `app/shopify.server.ts`) — when `SHOPIFY_EGRESS_PROXY_URL` is set, installs an
+  undici global `ProxyAgent` so all outbound `fetch` (Shopify Admin API) exits
+  through a static IP that can be allowlisted in Shopify's Dev Dashboard. Off by
+  default; DB traffic (Prisma→Neon, TCP) is not proxied. Added `undici` as a
+  direct dependency. See the Known Limitations row + `.env.example`.
+- ✅ **Self-hosted proxy on Fly.io** (`infra/egress-proxy/` — Docker + squid,
+  Shopify-only destinations, basic auth via Fly secrets) and
+  **`docs/ip-allowlist-runbook.md`**. Live app `tiered-pricing-egress` (iad):
+  ingress IPv4 `109.105.219.26` (proxy URL host), **egress IPv4 `209.71.126.12`
+  (the IP to allowlist in Shopify)**. Fly splits ingress/egress, so a separate
+  `fly ips allocate-egress` is required — allowlisting the dedicated *ingress*
+  IPv4 does not work. Cost ~$7.79/mo. A $0 Oracle Cloud Always Free variant
+  (`infra/egress-proxy/oracle/`) is kept for reference but had no free-shape
+  capacity in the home region when tried. QuotaGuard dropped its free tier.
+  > **Ops to finish compliance:** deploy the proxy, set `SHOPIFY_EGRESS_PROXY_URL`
+  > in Vercel prod, add the proxy IPv4's /32 to the Shopify allowlist, test, then
+  > enable enforcement. Deadlines: delist Nov 20 2026, full enforcement Apr 1 2027.
+
+### 2026-11 — Ranges, analytics, currency, DB resilience
+
+**Shipped:**
+1. ✅ **Analytics** (`app/routes/app.analytics.tsx`, `app/models/analytics.server.ts`)
+   — tier usage + revenue impact derived from orders. Counts **both** basic discounts
+   (`[Tiered] …` titles) and Function discounts (by reconstructing their message).
+2. ✅ **CUSTOMER_TAG gating via Shopify Function** (`extensions/customer-tag-discount`)
+   — tag discounts now apply **only to signed-in customers** carrying the tag, not everyone.
+3. ✅ **QUANTITY/SPEND max enforced (“Option B”)** — the *same* Function was generalized
+   to enforce inclusive **min/max ranges**. `ruleRequiresFunction()` in
+   `shopifyDiscount.server.ts` routes a rule through the Function **only when a level has
+   a maxValue** (min-only rules stay cheap basic discounts). Fixes the merchant bug where a
+   fixed discount applied above the configured maximum. Requires `shopify app deploy` (Node 24).
+4. ✅ **Store currency in admin UI** — money symbols derive from `shop.currencyCode` via
+   `currencySymbol()` (`app/currencies.ts`); replaced a hardcoded `$` that confused non-USD
+   (e.g. EUR) merchants. Display-only; amounts were always applied in the store currency.
+5. ✅ **Scheduled discounts** — optional start/end window per rule (Shopify handles
+   SCHEDULED → ACTIVE → EXPIRED).
+6. ✅ **DB resilience** — added `/healthz` probe; committed `.env.example` (was gitignored)
+   documenting `pgbouncer=true&connection_limit=1`. See the Nov 2026 connection-pool
+   incident under Troubleshooting. (A `directUrl` experiment was tried and reverted.)
+
+> **Two discount paths now exist:** basic automatic discounts for min-only QUANTITY/SPEND,
+> and the shared `customer-tag-discount` Function for CUSTOMER_TAG + any ranged QUANTITY/SPEND.
+> Keep the Function's `discountMessage()` and the analytics message reconstruction in sync.
+
+### 2026-10-20 - Quick-win hardening + doc accuracy
+
+**Changes Applied:**
+1. ✅ **P0.3** — `app/routes/app.tiers.$id.tsx`: `productIds`/`collectionIds`/`levels`
+   are now parsed with a shared `parseJsonArray` helper that returns validation
+   errors instead of throwing (malformed input no longer 500s the action).
+2. ✅ **P1.1** — Removed the unauthenticated `/test-prisma` route that leaked
+   `error.stack` / `error.code` in production.
+3. ✅ **P4** — Corrected stale docs: session storage is `PrismaSessionStorage`
+   (not Memory), Shopify API version is `2026-04` (not `2025-01`), production URL
+   is `tieredpricingapp.online`.
+
+See the full enhancement roadmap (P0–P4) for remaining items (CUSTOMER_TAG via
+Shopify Functions, DB/Shopify atomicity, scope reconciliation, etc.).
+
+> **Shopify connector for Claude:** the AI connector is enabled per-user in the
+> Claude.ai app (Settings → Connectors) against the store — it is an account
+> setting, not part of this repo.
 
 ### 2026-02-25 - Vercel Deployment Fix (MAJOR)
 
@@ -612,26 +710,28 @@ Expected response:
 
 ## Future Enhancements
 
-- [ ] **Redis Session Storage** — Replace MemorySessionStorage with Upstash Redis
-- [ ] **Theme App Extension** — Show pricing table on product pages
-- [ ] **Shopify Functions** — Server-side tag validation for CUSTOMER_TAG type
-- [ ] **Analytics dashboard** — Track which tiers are most used, revenue impact
-- [ ] **Bulk operations** — Toggle/delete multiple rules at once
-- [ ] **Import/export** — JSON-based rule backup/restore
-- [ ] **Scheduled discounts** — Auto-activate rules at specific dates/times
+**Shipped (2026-11):** Theme App Extension pricing table · Shopify Functions
+customer-tag gating · analytics dashboard · JSON import/export · scheduled
+discounts · QUANTITY/SPEND range (min/max) enforcement.
+
+**Remaining:**
+- [ ] **Bulk operations** — toggle/delete multiple rules at once
+- [ ] **`combinesWith` control** — deterministic cross-discount stacking
+- [ ] **Currency single-source** — derive from the shop everywhere; deprecate the
+  manual `AppSettings.currency` selector (can diverge from the real store currency)
 
 ---
 
 ## Support & Contribution
 
 **Repository:** https://github.com/jitheng/tiered-pricing-app
-**Production URL:** https://tiered-pricing-hazel.vercel.app
+**Production URL:** https://tieredpricingapp.online (also reachable at https://tiered-pricing-hazel.vercel.app)
 **Shopify Partners:** https://partners.shopify.com
 **Vercel Dashboard:** https://vercel.com/jithens-projects/tiered-pricing
 **Prisma Docs:** https://www.prisma.io/docs
 
 ---
 
-**Last updated:** February 25, 2026
-**App version:** 1.1.0
-**Shopify API version:** 2025-01
+**Last updated:** November 12, 2026
+**App version:** 1.2.0
+**Shopify API version:** 2026-04

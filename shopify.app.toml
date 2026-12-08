@@ -2,8 +2,15 @@
 
 client_id = "6674f1f95dd0b8699b3e6e677b819ece"
 name = "tiered-pricing"
-application_url = "https://tiered-pricing-hazel.vercel.app"
+application_url = "https://tieredpricingapp.online"
 embedded = true
+
+# Storefront requests to https://{shop}/apps/tiered-pricing/* are proxied to the
+# app's /proxy/* routes (used by the theme pricing-table block).
+[app_proxy]
+url = "https://tieredpricingapp.online/proxy"
+subpath = "tiered-pricing"
+prefix = "apps"
 
 [build]
 automatically_update_urls_on_dev = true
@@ -33,10 +40,13 @@ api_version = "2026-04"
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "read_customers,read_discounts,read_products,write_discounts"
+scopes = "read_all_orders,read_customers,read_discounts,read_orders,read_products,write_discounts"
 
 [auth]
 redirect_urls = [
+  "https://tieredpricingapp.online/api/auth",
+  "https://tieredpricingapp.online/api/auth/callback",
+  "https://tieredpricingapp.online/auth/callback",
   "https://tiered-pricing-hazel.vercel.app/api/auth",
   "https://tiered-pricing-hazel.vercel.app/api/auth/callback",
   "https://tiered-pricing-hazel.vercel.app/auth/callback"
