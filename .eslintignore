@@ -2,5 +2,10 @@ node_modules
 build
 public/build
 shopify-app-remix
+# Generated Prisma client (gitignored, emitted by `prisma generate`).
+prisma/generated
 */*.yml
 .shopify
+# extensions/* are separate workspaces with their own tooling (e.g. the
+# Shopify Function uses vitest, not jest) — not linted by the root config.
+extensions
