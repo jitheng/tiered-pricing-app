@@ -9,14 +9,14 @@
       .replace(/"/g, "&quot;");
   }
 
-  function formatMoney(currency, amount) {
+  function formatMoney(currency, locale, amount) {
     try {
-      return new Intl.NumberFormat(undefined, {
+      return new Intl.NumberFormat(locale || undefined, {
         style: "currency",
         currency: currency || "USD",
       }).format(amount);
     } catch (e) {
-      return (currency || "") + amount;
+      return (currency || "") + " " + amount;
     }
   }
 
@@ -25,9 +25,9 @@
     return tier.min + "+";
   }
 
-  function discountLabel(currency, tier) {
+  function discountLabel(currency, locale, tier) {
     if (tier.type === "PERCENTAGE") return tier.discount + "% off";
-    return formatMoney(currency, tier.discount) + " off";
+    return formatMoney(currency, locale, tier.discount) + " off";
   }
 
   function render(root, data) {
@@ -39,6 +39,12 @@
       return;
     }
 
+    // Tier amounts are in the store's currency: prefer the block's
+    // data-shop-currency/data-locale attributes. data.currency from the proxy is
+    // only a fallback for older block markup that lacks these attributes.
+    var currency = root.getAttribute("data-shop-currency") || data.currency;
+    var locale = root.getAttribute("data-locale");
+
     var rows = data.tiers
       .map(function (tier) {
         var note = tier.label
@@ -48,7 +54,7 @@
           "<tr><th scope=\"row\">" +
           escapeHtml(quantityLabel(tier)) +
           "</th><td>" +
-          escapeHtml(discountLabel(data.currency, tier)) +
+          escapeHtml(discountLabel(currency, locale, tier)) +
           note +
           "</td></tr>"
         );
