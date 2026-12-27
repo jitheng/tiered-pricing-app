@@ -18,12 +18,12 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.version }}
-          cache: npm
-      # npm (not yarn): the repo is npm-based (package-lock.json only) and
-      # .npmrc sets legacy-peer-deps=true, so `npm ci` installs the locked tree
-      # deterministically, including the extensions/* workspaces.
+      # npm (not yarn) matches vercel.json. No package-lock.json is committed,
+      # so use `npm install` (not `npm ci`) and no setup-node npm cache.
+      # .npmrc already sets legacy-peer-deps=true; passed explicitly to mirror
+      # the Vercel install command. Installs the extensions/* workspaces too.
       - name: Install
-        run: npm ci
+        run: npm install --legacy-peer-deps
       # Quality gates. Previously CI only installed, so type/lint/build
       # regressions shipped undetected (see the Dec 2026 security PR follow-up).
       - name: Typecheck
