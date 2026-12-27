@@ -84,7 +84,6 @@ export default function Analytics() {
   const err = analytics.error ?? "";
   const isPcd = /protected customer data|not approved to access|customer data/i.test(err);
   const isScope = !isPcd && /access|scope|permission|unauthorized|denied|403/i.test(err);
-  const needsReauth = isScope;
 
   return (
     <Page
