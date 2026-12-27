@@ -89,7 +89,7 @@ const MAX_PAGES = 10; // safety cap: up to ~500 orders per load
  *     so they still surface under lineItems.discountAllocations.
  */
 export async function getTierAnalytics(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   shop: string,
   days = 30,
 ): Promise<TierAnalytics> {

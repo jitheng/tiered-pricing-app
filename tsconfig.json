@@ -1,5 +1,9 @@
 {
   "include": ["env.d.ts", "**/*.ts", "**/*.tsx"],
+  // The `extensions/*` workspaces (e.g. the Shopify Function) target a
+  // different runtime and have their own typegen/build/test pipeline, so they
+  // are not type-checked by the root Remix tsconfig.
+  "exclude": ["node_modules", "build", "extensions"],
   "compilerOptions": {
     "lib": ["DOM", "DOM.Iterable", "ES2022"],
     "strict": true,

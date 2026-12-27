@@ -78,7 +78,9 @@ export default function Settings() {
   const [currency, setCurrency] = useState(settings.currency);
   const isSaving = navigation.state === "submitting";
   const actionError =
-    actionData && "error" in actionData ? actionData.error : undefined;
+    actionData && "error" in actionData && typeof actionData.error === "string"
+      ? actionData.error
+      : undefined;
 
   const handleToggleApp = () => {
     const form = new FormData();
@@ -122,7 +124,6 @@ export default function Settings() {
           <SettingToggle
             action={{
               content: settings.isEnabled ? "Disable app" : "Enable app",
-              tone: settings.isEnabled ? "critical" : undefined,
               onAction: handleToggleApp,
               loading: isSaving,
             }}
@@ -144,7 +145,6 @@ export default function Settings() {
           <SettingToggle
             action={{
               content: settings.showPricingTable ? "Hide table" : "Show table",
-              tone: settings.showPricingTable ? "critical" : undefined,
               onAction: handleTogglePricingTable,
               loading: isSaving,
             }}
