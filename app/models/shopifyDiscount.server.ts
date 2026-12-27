@@ -196,7 +196,7 @@ function buildMinimumRequirement(type: TierType, level: TierLevelInput) {
 // guards response parsing. Permanent errors (e.g. userErrors, bad input) are
 // surfaced to the caller rather than retried.
 async function graphqlWithRetry<T>(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   query: string,
   variables: Record<string, unknown>,
   { retries = 2, baseDelayMs = 300 }: { retries?: number; baseDelayMs?: number } = {},
@@ -229,7 +229,7 @@ async function graphqlWithRetry<T>(
 // ignored — which is exactly why range rules must go through the Function.
 
 export async function createShopifyDiscountsForRule(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   ruleId: string,
   ruleName: string,
   type: TierType,
@@ -402,7 +402,7 @@ export async function createShopifyDiscountsForRule(
 // deletes fired the mutation without reading the response, so a failed delete
 // silently left a live, still-applying discount — see reconcileOrphanedDiscounts.
 async function deleteDiscountNode(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   id: string,
 ): Promise<string | null> {
   try {
@@ -440,7 +440,7 @@ async function deleteDiscountNode(
 // ─── Delete all Shopify discounts for a rule's levels ────────────────────────
 
 export async function deleteShopifyDiscountsForRule(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   ruleId: string,
 ): Promise<{ success: boolean; errors: string[] }> {
   const levels = await prisma.tierLevel.findMany({
@@ -461,7 +461,7 @@ export async function deleteShopifyDiscountsForRule(
 // ─── Toggle (activate/deactivate) all discounts for a rule ───────────────────
 
 export async function toggleShopifyDiscountsForRule(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   ruleId: string,
   activate: boolean,
 ): Promise<{ success: boolean; errors: string[] }> {
@@ -507,7 +507,7 @@ export async function toggleShopifyDiscountsForRule(
 // ─── Sync: Delete old + create new (used on rule update) ─────────────────────
 
 export async function syncShopifyDiscountsForRule(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   ruleId: string,
   ruleName: string,
   type: TierType,
@@ -533,7 +533,7 @@ export async function syncShopifyDiscountsForRule(
 // ─── Delete discounts by a pre-collected list of GIDs (no DB query needed) ───
 
 export async function deleteShopifyDiscountsByIds(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   discountIds: string[],
 ): Promise<{ success: boolean; errors: string[] }> {
   const errors: string[] = [];
@@ -594,7 +594,7 @@ export async function saveDiscountIdsToLevels(
 // recreates one discount per level and records the new sync status. This brings
 // the rule back to a fully-consistent state after a partial failure.
 export async function resyncRule(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   ruleId: string,
   shop: string,
 ): Promise<{ success: boolean; errors: string[] }> {
@@ -658,7 +658,7 @@ const TIERED_DISCOUNT_NODES_QUERY = `#graphql
 `;
 
 export async function reconcileOrphanedDiscounts(
-  admin: AdminApiContext["admin"],
+  admin: AdminApiContext,
   shop: string,
 ): Promise<{ deactivated: number; errors: string[] }> {
   const errors: string[] = [];

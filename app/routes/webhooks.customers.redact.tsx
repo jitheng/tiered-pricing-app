@@ -11,10 +11,14 @@ import type { ActionFunctionArgs } from "@remix-run/node";
 import { authenticate } from "../shopify.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { topic, shop, payload } = await authenticate.webhook(request);
+  // Read the webhook id before consuming the request so we can log a
+  // correlation id without touching the (customer-PII-bearing) payload.
+  const webhookId = request.headers.get("X-Shopify-Webhook-Id") ?? "unknown";
+  const { topic, shop } = await authenticate.webhook(request);
 
-  console.log(`[Compliance] Received ${topic} webhook for ${shop}`);
-  console.log(`[Compliance] Customer redact payload:`, JSON.stringify(payload));
+  // Never log the payload — it contains customer PII. Log only topic, shop
+  // and a request id for correlation.
+  console.log(`[Compliance] ${topic} shop=${shop} requestId=${webhookId}`);
 
   // This app stores NO personal customer data directly.
   // TierRule and TierLevel only store shop-level pricing configuration.

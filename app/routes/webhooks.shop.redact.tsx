@@ -12,10 +12,13 @@ import { authenticate } from "../shopify.server";
 import db from "../db.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { topic, shop, payload } = await authenticate.webhook(request);
+  // Read the webhook id before consuming the request so we can log a
+  // correlation id without touching the payload.
+  const webhookId = request.headers.get("X-Shopify-Webhook-Id") ?? "unknown";
+  const { topic, shop } = await authenticate.webhook(request);
 
-  console.log(`[Compliance] Received ${topic} webhook for ${shop}`);
-  console.log(`[Compliance] Shop redact payload:`, JSON.stringify(payload));
+  // Never log the payload. Log only topic, shop and a request id.
+  console.log(`[Compliance] ${topic} shop=${shop} requestId=${webhookId}`);
 
   // Delete all data associated with this shop.
   // Note: app/uninstalled already handles immediate cleanup.
