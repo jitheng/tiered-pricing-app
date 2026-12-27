@@ -32,5 +32,9 @@ jobs:
         run: npm run lint
       - name: Build
         run: npm run build
+      # The Function vitest suite shells out to `shopify app function build`
+      # (buildFunction), so the Shopify CLI must be on PATH in CI.
+      - name: Install Shopify CLI
+        run: npm install -g @shopify/cli@latest
       - name: Function tests
         run: npm run test:function
