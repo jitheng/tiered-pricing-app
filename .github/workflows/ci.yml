@@ -7,6 +7,7 @@ jobs:
     name: CI_Node_${{ matrix.version }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         # Node 20 dropped: a transitive dep (@whatwg-node/promise-helpers)
         # requires Node >=22.15, and .npmrc sets engine-strict. Vercel and the
@@ -17,5 +18,19 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.version }}
+          cache: npm
+      # npm (not yarn): the repo is npm-based (package-lock.json only) and
+      # .npmrc sets legacy-peer-deps=true, so `npm ci` installs the locked tree
+      # deterministically, including the extensions/* workspaces.
       - name: Install
-        run: yarn install
+        run: npm ci
+      # Quality gates. Previously CI only installed, so type/lint/build
+      # regressions shipped undetected (see the Dec 2026 security PR follow-up).
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        run: npm run build
+      - name: Function tests
+        run: npm run test:function
