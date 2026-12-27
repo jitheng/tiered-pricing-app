@@ -87,21 +87,6 @@ const CREATE_AUTOMATIC_APP_DISCOUNT = `#graphql
   }
 `;
 
-const UPDATE_AUTOMATIC_BASIC_DISCOUNT = `#graphql
-  mutation discountAutomaticBasicUpdate($id: ID!, $automaticBasicDiscount: DiscountAutomaticBasicInput!) {
-    discountAutomaticBasicUpdate(id: $id, automaticBasicDiscount: $automaticBasicDiscount) {
-      automaticDiscountNode {
-        id
-      }
-      userErrors {
-        field
-        message
-        code
-      }
-    }
-  }
-`;
-
 const DELETE_AUTOMATIC_DISCOUNT = `#graphql
   mutation discountAutomaticDelete($id: ID!) {
     discountAutomaticDelete(id: $id) {

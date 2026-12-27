@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
 import {
@@ -12,13 +12,10 @@ import {
   Badge,
   Banner,
   BlockStack,
-  Box,
   Button,
   ButtonGroup,
   Card,
-  Divider,
   FormLayout,
-  Icon,
   InlineStack,
   Layout,
   Page,
@@ -345,7 +342,7 @@ export default function TierRuleForm() {
       multiple: true,
       selectionIds: selectedProducts.map((p) => ({ id: p.id })),
     });
-    if (selected) setSelectedProducts(selected as PickedProduct[]);
+    if (selected) setSelectedProducts(selected as unknown as PickedProduct[]);
   };
 
   const openCollectionPicker = async () => {
@@ -660,7 +657,7 @@ export default function TierRuleForm() {
                   <Text as="h2" variant="headingMd">
                     Pricing levels
                   </Text>
-                  <Badge>{levels.length} level{levels.length !== 1 ? "s" : ""}</Badge>
+                  <Badge>{`${levels.length} level${levels.length !== 1 ? "s" : ""}`}</Badge>
                 </InlineStack>
 
                 <Text as="p" tone="subdued" variant="bodyMd">
