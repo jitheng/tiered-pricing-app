@@ -4,6 +4,8 @@
   data-tiered-pricing
   data-product-id="{{ tp_product.id | default: product.id }}"
   data-proxy="/apps/tiered-pricing/pricing-table"
+  data-shop-currency="{{ shop.currency }}"
+  data-locale="{{ request.locale.iso_code }}"
   style="--tp-accent: {{ block.settings.accent_color }};"
   {{ block.shopify_attributes }}
 >
