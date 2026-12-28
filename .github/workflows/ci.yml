@@ -33,8 +33,10 @@ jobs:
       - name: Build
         run: npm run build
       # The Function vitest suite shells out to `shopify app function build`
-      # (buildFunction), so the Shopify CLI must be on PATH in CI.
+      # (buildFunction), so the Shopify CLI must be on PATH in CI. Pinned: CLI
+      # v5 broke the test-helpers path (getFunctionInfo returns no schemaPath);
+      # 4.9.4 is the known-good version. Revisit when upgrading the toolchain.
       - name: Install Shopify CLI
-        run: npm install -g @shopify/cli@latest
+        run: npm install -g @shopify/cli@4.9.4
       - name: Function tests
         run: npm run test:function
